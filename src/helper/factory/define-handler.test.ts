@@ -609,6 +609,126 @@ describe('defineHandler', () => {
     })
   })
 
+  describe('body', () => {
+    const nameSchema = z.object({ name: z.string().min(1) })
+    const app = new Hono().post(
+      '/',
+      defineHandler({ body: nameSchema })((c, { body }) => {
+        expectTypeOf(body).toEqualTypeOf<{ name: string }>()
+        return { name: body.name, json: c.req.valid('json' as never) !== undefined }
+      })
+    )
+
+    it('Should read JSON', async () => {
+      const res = await app.request('/', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ name: 'a' }),
+      })
+      expect(await res.json()).toEqual({ name: 'a', json: true })
+    })
+
+    it('Should read a multipart form', async () => {
+      const form = new FormData()
+      form.append('name', 'a')
+      const res = await app.request('/', { method: 'POST', body: form })
+      expect(await res.json()).toEqual({ name: 'a', json: false })
+    })
+
+    it('Should read a urlencoded form', async () => {
+      const res = await app.request('/', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
+        body: 'name=a',
+      })
+      expect(await res.json()).toEqual({ name: 'a', json: false })
+    })
+
+    it('Should report a failure in the body slot', async () => {
+      const form = new FormData()
+      form.append('name', '')
+      const res = await app.request('/', { method: 'POST', body: form })
+      expect(res.status).toBe(400)
+      expect((await res.json()).issues[0].slot).toBe('body')
+    })
+
+    it('Should type the client input as JSON', () => {
+      const client = hc<typeof app>('http://localhost')
+      expectTypeOf<Parameters<typeof client.index.$post>[0]>().toEqualTypeOf<{
+        json: { name: string }
+      }>()
+    })
+  })
+
+  describe('parts', () => {
+    type Parts = {
+      middleware: unknown[]
+      run: (c: Context) => Promise<unknown>
+    }
+    const partsOf = (handler: unknown) => handler as Parts
+
+    it('Should return the validated value from run, before it becomes a Response', async () => {
+      const at = new Date('2026-01-01T00:00:00Z')
+      const handler = defineHandler({
+        query: z.object({ n: z.coerce.number() }),
+        response: z.object({ at: z.date(), n: z.number() }),
+      })((_, { query }) => ({ at, n: query.n, extra: true }))
+      const app = new Hono()
+      app.get('/', async (c) => c.text(JSON.stringify(await partsOf(handler).run(c))))
+      app.get('/date', async (c) => {
+        const value = (await partsOf(handler).run(c)) as { at: unknown }
+        return c.text(String(value.at instanceof Date))
+      })
+      expect(await (await app.request('/?n=1')).text()).toBe(JSON.stringify({ at, n: 1 }))
+      expect(await (await app.request('/date?n=1')).text()).toBe('true')
+    })
+
+    it('Should throw the validation failure from run', async () => {
+      const handler = defineHandler({ query: z.object({ n: z.coerce.number() }) })(() => ({}))
+      const app = new Hono()
+      app.get('/', (c) => partsOf(handler).run(c) as never)
+      expect((await app.request('/?n=x')).status).toBe(400)
+    })
+
+    it('Should return a Response from the handler as it is', async () => {
+      const handler = defineHandler({})((c) => c.redirect('/next'))
+      const app = new Hono()
+      app.get('/', async (c) => {
+        const value = await partsOf(handler).run(c)
+        return c.text(String(value instanceof Response))
+      })
+      expect(await (await app.request('/')).text()).toBe('true')
+    })
+
+    it('Should expose the middleware, so a framework can run them around run', async () => {
+      const after = defineMiddleware(async (c, next) => {
+        await next()
+        c.res.headers.set('X-After', c.res.headers.get('Content-Type') ?? '')
+      })
+      const handler = defineHandler({ response: z.object({ n: z.number() }) })(after, () => ({
+        n: 1,
+      }))
+      const { middleware, run } = partsOf(handler)
+      expect(middleware).toEqual([after])
+      const app = new Hono()
+      app.get('/', ...(middleware as [typeof after]), async (c) => {
+        const value = (await run(c)) as { n: number }
+        return c.html(`<p>${value.n}</p>`)
+      })
+      const res = await app.request('/')
+      expect(await res.text()).toBe('<p>1</p>')
+      expect(res.headers.get('X-After')).toMatch(/^text\/html/)
+    })
+
+    it('Should expose the parts of a handler without options too', async () => {
+      const handler = defineHandler(() => ({ n: 1 }))
+      expect(partsOf(handler).middleware).toEqual([])
+      const app = new Hono()
+      app.get('/', async (c) => c.json((await partsOf(handler).run(c)) as never))
+      expect(await (await app.request('/')).json()).toEqual({ n: 1 })
+    })
+  })
+
   describe('RPC types', () => {
     const app = new Hono().post(
       '/users/:id',
