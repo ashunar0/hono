@@ -2,6 +2,7 @@ import { HonoRequest } from './request'
 import type { Result } from './router'
 import type {
   Env,
+  ErrorHandler,
   FetchEventLike,
   H,
   Input,
@@ -287,6 +288,10 @@ type ContextOptions<E extends Env> = {
    * Handler for not found responses.
    */
   notFoundHandler?: NotFoundHandler<E>
+  /**
+   * Handler for errors.
+   */
+  errorHandler?: ErrorHandler<E>
   matchResult?: Result<[H, RouterRoute]>
   path?: string
 }
@@ -378,6 +383,7 @@ export class Context<
   #layout: Layout<PropsForRenderer & { Layout: Layout }> | undefined
   #renderer: Renderer | undefined
   #notFoundHandler: NotFoundHandler<E> | undefined
+  #errorHandler: ErrorHandler<E> | undefined
   #preparedHeaders: Headers | undefined
 
   #matchResult: Result<[H, RouterRoute]> | undefined
@@ -395,6 +401,7 @@ export class Context<
       this.#executionCtx = options.executionCtx
       this.env = options.env
       this.#notFoundHandler = options.notFoundHandler
+      this.#errorHandler = options.errorHandler
       this.#path = options.path
       this.#matchResult = options.matchResult
     }
@@ -863,5 +870,15 @@ export class Context<
       this.#notFoundHandler ??= () => createResponseInstance()
       return this.#notFoundHandler(this)
     }
+  }
+
+  /**
+   * The error handler of the app, set by `app.onError()`.
+   * A handler called without the app, such as one made by `composeHandlers()`, uses it.
+   *
+   * @internal
+   */
+  get errorHandler(): ErrorHandler<E> | undefined {
+    return this.#errorHandler
   }
 }

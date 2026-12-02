@@ -1,3 +1,4 @@
+import { toError } from '../../compose'
 import type { Context } from '../../context'
 import type {
   Env,
@@ -62,10 +63,21 @@ export const composeHandlers: ComposeHandlers<any, any> = (...handlers: H[]): an
   if (handlers.length === 1) {
     return handlers[0]
   }
-  // Used only when it is called without the app
+  // Used only when it is called without the app.
+  // An error is handled as the app does, so the code after `await next()` runs
   const composed = async (c: Context): Promise<Response> => {
     const dispatch = async (i: number): Promise<void> => {
-      const res = await handlers[i](c, () => dispatch(i + 1))
+      let res
+      try {
+        res = await handlers[i](c, () => dispatch(i + 1))
+      } catch (err) {
+        const onError = c.errorHandler
+        if (!onError) {
+          throw err
+        }
+        c.error = toError(err)
+        res = await onError(c.error, c)
+      }
       if (res) {
         c.res = res
       }

@@ -335,6 +335,7 @@ class Hono<
       env,
       executionCtx,
       notFoundHandler: this.#notFoundHandler,
+      errorHandler: this.errorHandler,
     })
 
     // Do not `compose` if it has only one handler

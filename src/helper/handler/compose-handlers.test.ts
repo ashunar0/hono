@@ -1,6 +1,7 @@
 import { expectTypeOf } from 'vitest'
 import { hc } from '../../client'
 import type { InferResponseType } from '../../client'
+import { Context } from '../../context'
 import { Hono } from '../../hono'
 import { validator } from '../../validator'
 import { composeHandlers } from './compose-handlers'
@@ -77,6 +78,28 @@ describe('composeHandlers', () => {
     const res = await app.request('/')
     expect(await res.text()).toBe('u1')
     expect(res.headers.get('X-After')).toBe('yes')
+  })
+
+  it('Should run the code after next() when the handler throws without an app', async () => {
+    const handler = composeHandlers(auth, () => {
+      throw new Error('boom')
+    })
+    const app = new Hono().get('/', (c, next) => handler(c as never, next))
+    app.onError((e, c) => c.text(`handled: ${e.message}`, 500))
+    const res = await app.request('/')
+    expect(res.status).toBe(500)
+    expect(await res.text()).toBe('handled: boom')
+    expect(res.headers.get('X-After')).toBe('yes')
+    expect(order).toEqual(['auth:before', 'auth:after:500'])
+  })
+
+  it('Should throw when it is called without an app and no error handler', async () => {
+    const handler = composeHandlers(auth, () => {
+      throw new Error('boom')
+    })
+    const c = new Context(new Request('http://localhost/'))
+    await expect(handler(c as never, async () => {})).rejects.toThrow('boom')
+    expect(order).toEqual(['auth:before'])
   })
 
   it('Should keep the types for the client', () => {
