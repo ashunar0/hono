@@ -71,9 +71,10 @@ let batchDepth = 0
 let isScheduled = false
 let isFlushing = false
 let isServerRender = false
+type ComponentEffect = (() => void) & { l?: number } // `l` is the depth of the component
 const pendingEffects: Set<() => void> = new Set()
 // effects in a component. they run after `pendingEffects`, which update the DOM
-const componentEffects: Set<() => void> = new Set()
+const componentEffects: Set<ComponentEffect> = new Set()
 
 // A computed subscribes to its dependencies only while it has subscribers. So a computed that
 // nobody subscribes to is not referenced by its dependencies, and can be collected.
@@ -141,7 +142,12 @@ const flush = (): void => {
         throw new Error('Cycle detected')
       }
       const queue = pendingEffects.size ? pendingEffects : componentEffects
-      for (const run of [...queue]) {
+      const runs: ComponentEffect[] = [...queue]
+      if (queue === componentEffects) {
+        // A child may be added or may subscribe after its parent, so run the deeper ones first
+        runs.sort((a, b) => b.l! - a.l!)
+      }
+      for (const run of runs) {
         try {
           // skip the one that was disposed or already run by the others in this loop
           if (queue.delete(run)) {
@@ -318,7 +324,7 @@ const createEffect = (fn: () => void | (() => void), scope?: SignalScope): (() =
       runWith(undefined, c)
     }
   }
-  const run = () => {
+  const run: ComponentEffect = () => {
     try {
       // a computed may be notified but not changed, so check the versions
       if (!disposed && (!hasRun || isStale(reactive))) {
@@ -340,6 +346,7 @@ const createEffect = (fn: () => void | (() => void), scope?: SignalScope): (() =
     n: () => queue.add(run),
   }
   if (scope) {
+    run.l = scope.l
     ;(scope.q ||= []).push(run)
   } else {
     run()
@@ -372,7 +379,7 @@ export const batch = <T>(fn: () => T): T => {
 }
 
 // for the DOM renderer. `onChange` runs with the effects when a signal read in the scope changes
-signalHook.s = (onChange, onError) => {
+signalHook.s = (onChange, onError, depth) => {
   const created: unknown[][] = []
   const run = () => isStale(observer) && onChange()
   const rendered: Reactive = { v: 0, s: new Set() }
@@ -417,6 +424,7 @@ signalHook.s = (onChange, onError) => {
     dispose()
   }) as SignalScope
   scope.h = onError
+  scope.l = depth
   return (observer.o = scope)
 }
 

@@ -11,12 +11,13 @@ export const SIGNAL: unique symbol = Symbol.for('hono.signal')
 export type SignalScope = (<T>(fn?: () => T) => T) & {
   q?: (() => void)[] // effects created in the render. they wait until the DOM is updated
   h?: (error: unknown) => boolean // give an error to the closest error boundary
+  l?: number // depth of the component in the tree
 }
 // `hono/jsx/signal` registers itself here when it is loaded, so that the DOM renderer can track the
 // signals read in a component without importing it
 export const signalHook: {
   // create a scope for a component in the DOM renderer. `onError` returns true if it handled the error
-  s?: (onChange: () => void, onError: (error: unknown) => boolean) => SignalScope
+  s?: (onChange: () => void, onError: (error: unknown) => boolean, depth: number) => SignalScope
   r?: <T>(fn: () => T) => T // run a component on the server
   e?: (scope: SignalScope) => void // the component is in the DOM tree, so its effects are ready to run
   f?: () => void // the DOM is updated, so run the effects that are ready

@@ -113,6 +113,35 @@ describe('effect() in a component', () => {
     expect(log).toEqual(['child 0', 'parent 0', 'child 1', 'parent 1', 'child 2', 'parent 2'])
   })
 
+  it('should run the effects of an added child before the ones that run again', () => {
+    const show = signal(false)
+    const Parent = () => {
+      effect(() => void log.push(`parent ${show.value}`))
+      return <div>{show.value && <Log name='child' />}</div>
+    }
+    render(<Parent />, root)
+    batch(() => void (show.value = true))
+    expect(log).toEqual(['parent false', 'child', 'parent true'])
+  })
+
+  it('should run the child first also if it subscribed after the parent', () => {
+    const show = signal(false)
+    const count = signal(0)
+    const Child = () => {
+      effect(() => void log.push(`child ${count.value}`))
+      return <p />
+    }
+    const Middle = () => <div>{show.value && <Child />}</div>
+    const Parent = () => {
+      effect(() => void log.push(`parent ${count.value}`))
+      return <Middle />
+    }
+    render(<Parent />, root)
+    batch(() => void (show.value = true))
+    batch(() => void (count.value = 1))
+    expect(log).toEqual(['parent 0', 'child 0', 'child 1', 'parent 1'])
+  })
+
   it('should run the effect of a component added by a signal or by useState', async () => {
     const show = signal(false)
     let setShow: (v: boolean) => void = () => {}

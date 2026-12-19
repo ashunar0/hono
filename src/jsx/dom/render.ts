@@ -57,6 +57,7 @@ export type NodeObject = {
   o?: NodeObject // original node
   g?: SignalScope // scope to track the signals read in the component
   b?: [ErrorHandler, NodeObject] // closest error boundary or suspense. it is kept across updates
+  l?: number // depth in the tree
   [DOM_STASH]:
     | [
         number, // current hook index
@@ -357,7 +358,8 @@ const invokeTag = (context: Context, node: NodeObject): Child[] => {
     if (createScope) {
       node.g ||= createScope(
         () => flushSync(() => update([0, false], node)),
-        (error) => handleEffectError(node, error)
+        (error) => handleEffectError(node, error),
+        node.l || 0
       )
       return [node.g(() => func.call(null, props) as Child)]
     }
@@ -756,6 +758,7 @@ export const build = (context: Context, node: NodeObject, children?: Child[]): v
 
         if (!isNodeString(child)) {
           child.b = boundary
+          child.l = (node.l || 0) + 1
           if (!child.s) {
             build(context, child)
             delete child.f
