@@ -37,6 +37,7 @@ type Reactive = {
   i?: number // index of the next one to be created in the component
   c?: number // number of the ones created in the first render of the component
   p?: Reactive // source that changes whenever the component is re-rendered
+  o?: SignalScope // scope given to the renderer. only for a component
 }
 
 // The renderer may swallow an error in a re-render, so log it too
@@ -71,6 +72,8 @@ let isScheduled = false
 let isFlushing = false
 let isServerRender = false
 const pendingEffects: Set<() => void> = new Set()
+// effects in a component. they run after `pendingEffects`, which update the DOM
+const componentEffects: Set<() => void> = new Set()
 
 // A computed subscribes to its dependencies only while it has subscribers. So a computed that
 // nobody subscribes to is not referenced by its dependencies, and can be collected.
@@ -131,15 +134,17 @@ const flush = (): void => {
   let hasError = false
   let error: unknown
   try {
-    for (let i = 0; pendingEffects.size; i++) {
+    for (let i = 0; pendingEffects.size || componentEffects.size; i++) {
       if (i === 100) {
         pendingEffects.clear()
+        componentEffects.clear()
         throw new Error('Cycle detected')
       }
-      for (const run of [...pendingEffects]) {
+      const queue = pendingEffects.size ? pendingEffects : componentEffects
+      for (const run of [...queue]) {
         try {
           // skip the one that was disposed or already run by the others in this loop
-          if (pendingEffects.delete(run)) {
+          if (queue.delete(run)) {
             // batch() may be called in a component or a computed, so do not track here
             runWith(undefined, run)
           }
@@ -163,7 +168,12 @@ const flush = (): void => {
 const notify = (source: Reactive): void => {
   // the subscribers may change while they are notified, so iterate over a copy
   ;[...source.s!].forEach((observer) => observer.n!())
-  if (pendingEffects.size && !batchDepth && !isScheduled && !isFlushing) {
+  if (
+    (pendingEffects.size || componentEffects.size) &&
+    !batchDepth &&
+    !isScheduled &&
+    !isFlushing
+  ) {
     isScheduled = true
     queueMicrotask(flush)
   }
@@ -296,7 +306,8 @@ const createComputed = <T>(fn: () => T): ReadonlySignal<T> => {
   }
 }
 
-const createEffect = (fn: () => void | (() => void)): (() => void) => {
+const createEffect = (fn: () => void | (() => void), scope?: SignalScope): (() => void) => {
+  const queue = scope ? componentEffects : pendingEffects
   let cleanup: void | (() => void)
   let hasRun = false
   let disposed = false
@@ -308,23 +319,34 @@ const createEffect = (fn: () => void | (() => void)): (() => void) => {
     }
   }
   const run = () => {
-    // a computed may be notified but not changed, so check the versions
-    if (!disposed && (!hasRun || isStale(reactive))) {
-      hasRun = true
-      runCleanup()
-      untrack(reactive)
-      cleanup = runWith(reactive, fn)
+    try {
+      // a computed may be notified but not changed, so check the versions
+      if (!disposed && (!hasRun || isStale(reactive))) {
+        hasRun = true
+        runCleanup()
+        untrack(reactive)
+        cleanup = runWith(reactive, fn)
+      }
+    } catch (e) {
+      // in a component, give it to the closest error boundary
+      if (!scope?.h!(e)) {
+        throw e
+      }
     }
   }
   const reactive: Reactive = {
     v: 0,
     d: new Map(),
-    n: () => pendingEffects.add(run),
+    n: () => queue.add(run),
   }
-  run()
+  if (scope) {
+    ;(scope.q ||= []).push(run)
+  } else {
+    run()
+  }
   return () => {
     disposed = true
-    pendingEffects.delete(run)
+    queue.delete(run)
     untrack(reactive)
     runCleanup()
   }
@@ -350,7 +372,7 @@ export const batch = <T>(fn: () => T): T => {
 }
 
 // for the DOM renderer. `onChange` runs with the effects when a signal read in the scope changes
-signalHook.s = (onChange) => {
+signalHook.s = (onChange, onError) => {
   const created: unknown[][] = []
   const run = () => isStale(observer) && onChange()
   const rendered: Reactive = { v: 0, s: new Set() }
@@ -366,7 +388,7 @@ signalHook.s = (onChange) => {
     created.forEach(([item]) => typeof item === 'function' && item())
     created.length = 0
   }
-  return ((fn?: () => unknown) => {
+  const scope = ((fn?: () => unknown) => {
     if (fn && observer.c !== undefined) {
       // the props may have changed, so the computeds in the component are evaluated again
       rendered.v++
@@ -394,6 +416,21 @@ signalHook.s = (onChange) => {
     }
     dispose()
   }) as SignalScope
+  scope.h = onError
+  return (observer.o = scope)
+}
+
+// for the DOM renderer. A component that was rendered but never applied, such as the one next to
+// a suspended component, does not reach here. So its effects never run.
+signalHook.e = (scope) => {
+  scope.q!.forEach((run) => componentEffects.add(run))
+  scope.q = undefined
+}
+
+signalHook.f = () => {
+  if (componentEffects.size && !isFlushing && !batchDepth) {
+    flush()
+  }
 }
 
 // for the server renderer. `effect()` does nothing in a component on the server, like `useEffect()`
@@ -467,7 +504,9 @@ export const computed = <T>(fn: () => T): ReadonlySignal<T> =>
  * If `fn` returns a function, it is called before the next run and on dispose.
  *
  * In a component, the effect is created in the first render and disposed when the component is
- * unmounted. It runs during the first render, so use a `ref` callback to access the DOM.
+ * unmounted. It runs right after the DOM is updated and before the browser paints. The effects of
+ * the children run before the ones of the parent. Pass a signal to `ref` to get an element.
+ * An error thrown in it is given to the closest `ErrorBoundary`.
  * It re-runs only when a signal read in it changes, with `fn` of the latest render. To follow a
  * prop, read it through a `computed()`.
  * On the server, the effect in a component does not run. But the one after `await` in an async
@@ -480,7 +519,9 @@ export const computed = <T>(fn: () => T): ReadonlySignal<T> =>
  * @returns A function to dispose the effect.
  */
 export const effect = (fn: () => void | (() => void)): (() => void) =>
-  isServerRender ? () => {} : perComponent(2, (getFn) => createEffect(() => getFn()()), fn)
+  isServerRender
+    ? () => {}
+    : perComponent(2, (getFn) => createEffect(() => getFn()(), currentObserver?.o), fn)
 
 /**
  * Run `fn` without tracking the signals read in it.

@@ -1715,7 +1715,7 @@ describe('DOM', () => {
       expect(App).toHaveBeenCalledTimes(1)
     })
 
-    it('should dispose the effect if the first render throws', () => {
+    it('should not run the effect if the first render throws', () => {
       const count = signal(0)
       const fn = vi.fn(() => {
         count.value
@@ -1728,7 +1728,7 @@ describe('DOM', () => {
       batch(() => {
         count.value = 1
       })
-      expect(fn).toHaveBeenCalledTimes(1)
+      expect(fn).not.toHaveBeenCalled()
     })
 
     it('should create a new signal outside of the render', () => {

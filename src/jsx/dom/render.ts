@@ -56,6 +56,7 @@ export type NodeObject = {
   a?: boolean // cancel apply() if true
   o?: NodeObject // original node
   g?: SignalScope // scope to track the signals read in the component
+  b?: [ErrorHandler, NodeObject] // closest error boundary or suspense. it is kept across updates
   [DOM_STASH]:
     | [
         number, // current hook index
@@ -224,7 +225,7 @@ const applyProps = (
   for (let key in attributes) {
     const value = attributes[key]
     if (key !== 'children' && (!oldAttributes || oldAttributes[key] !== value)) {
-      if (value?.[SIGNAL] || oldAttributes?.[key]?.[SIGNAL]) {
+      if (key !== 'ref' && (value?.[SIGNAL] || oldAttributes?.[key]?.[SIGNAL])) {
         bindSignalProp(container, key, value, oldAttributes)
         continue
       }
@@ -250,6 +251,9 @@ const applyProps = (
         if (typeof value === 'function') {
           const returned = value(container)
           cleanup = typeof returned === 'function' ? returned : () => value(null)
+        } else if (value?.[SIGNAL]) {
+          value.value = container
+          cleanup = () => (value.value = null)
         } else if (value && 'current' in value) {
           value.current = container
           cleanup = () => (value.current = null)
@@ -311,7 +315,7 @@ const applyProps = (
     for (let key in oldAttributes) {
       const value = oldAttributes[key]
       if (key !== 'children' && !(key in attributes)) {
-        if (value?.[SIGNAL]) {
+        if (key !== 'ref' && value?.[SIGNAL]) {
           bindSignalProp(container, key, undefined)
           continue
         }
@@ -351,7 +355,10 @@ const invokeTag = (context: Context, node: NodeObject): Child[] => {
   try {
     const createScope = signalHook.s
     if (createScope) {
-      node.g ||= createScope(() => flushSync(() => update([0, false], node)))
+      node.g ||= createScope(
+        () => flushSync(() => update([0, false], node)),
+        (error) => handleEffectError(node, error)
+      )
       return [node.g(() => func.call(null, props) as Child)]
     }
     return [func.call(null, props) as Child]
@@ -365,7 +372,8 @@ const getNextChildren = (
   container: Container,
   nextChildren: Node[],
   childrenToRemove: Node[],
-  callbacks: EffectData[]
+  callbacks: EffectData[],
+  scopes: SignalScope[]
 ): void => {
   if (node.vR?.length) {
     childrenToRemove.push(...node.vR)
@@ -382,7 +390,7 @@ const getNextChildren = (
       if (typeof child.tag === 'function' || child.tag === '') {
         child.c = container
         const currentNextChildrenIndex = nextChildren.length
-        getNextChildren(child, container, nextChildren, childrenToRemove, callbacks)
+        getNextChildren(child, container, nextChildren, childrenToRemove, callbacks, scopes)
         if (child.s) {
           for (let i = currentNextChildrenIndex; i < nextChildren.length; i++) {
             nextChildren[i].s = true
@@ -399,6 +407,10 @@ const getNextChildren = (
       }
     }
   })
+  // after the children, so that their effects run first
+  if (node.g?.q) {
+    scopes.push(node.g)
+  }
 }
 
 const findInsertBefore = (node: Node | undefined): SupportedElement | Text | undefined => {
@@ -474,7 +486,8 @@ const applyNodeObject = (node: NodeObject, container: Container, isNew: boolean)
   const next: Node[] = []
   const remove: Node[] = []
   const callbacks: EffectData[] = []
-  getNextChildren(node, container, next, remove, callbacks)
+  const scopes: SignalScope[] = []
+  getNextChildren(node, container, next, remove, callbacks, scopes)
   remove.forEach(removeNode)
 
   const childNodes = (isNew ? undefined : container.childNodes) as NodeListOf<ChildNode>
@@ -554,6 +567,7 @@ const applyNodeObject = (node: NodeObject, container: Container, isNew: boolean)
   if (node.pP) {
     node.pP = undefined
   }
+  scopes.forEach((scope) => signalHook.e!(scope))
   if (callbacks.length) {
     const useLayoutEffectCbs: Array<() => void> = []
     const useEffectCbs: Array<() => void> = []
@@ -618,6 +632,7 @@ export const build = (context: Context, node: NodeObject, children?: Child[]): v
       foundErrorHandler = (children[0] as any)[DOM_ERROR_HANDLER] as ErrorHandler
       context[5]!.push([context, foundErrorHandler, node])
     }
+    const boundary: NodeObject['b'] = foundErrorHandler ? [foundErrorHandler, node] : node.b
     let oldVChildren: Node[] | undefined = buildWithPreviousChildren
       ? [...(node.pC as Node[])]
       : node.vC
@@ -739,9 +754,12 @@ export const build = (context: Context, node: NodeObject, children?: Child[]): v
           }
         }
 
-        if (!isNodeString(child) && !child.s) {
-          build(context, child)
-          delete child.f
+        if (!isNodeString(child)) {
+          child.b = boundary
+          if (!child.s) {
+            build(context, child)
+            delete child.f
+          }
         }
         vChildren.push(child)
 
@@ -870,6 +888,37 @@ const replaceContainer = (node: NodeObject, from: DocumentFragment, to: Containe
   }
 }
 
+// An effect runs after the build, so find the error boundary from the node instead of the build stack
+const handleEffectError = (node: NodeObject, error: unknown): boolean => {
+  for (let boundary = node.b; boundary; boundary = boundary[1].b) {
+    const [handler, boundaryNode] = boundary
+    const contexts = boundaryNode[DOM_STASH][2]
+    contexts?.forEach(([c, v]) => c.values.push(v))
+    try {
+      const fallback = error instanceof Promise ? undefined : handler(error, () => {})
+      if (fallback) {
+        build([0, false, undefined, false, false, []] as unknown as Context, boundaryNode, [
+          fallback,
+        ])
+        if (boundaryNode.a) {
+          delete boundaryNode.a
+        } else {
+          apply(boundaryNode, boundaryNode.c as Container, false)
+        }
+        return true
+      }
+    } catch (e) {
+      if (e === cancelBuild) {
+        return true
+      }
+      error = e // not for this boundary, or the fallback threw. go to the next one
+    } finally {
+      contexts?.forEach(([c]) => c.values.pop())
+    }
+  }
+  return false
+}
+
 const updateSync = (context: Context, node: NodeObject): void => {
   node[DOM_STASH][2]?.forEach(([c, v]) => {
     c.values.push(v)
@@ -877,6 +926,7 @@ const updateSync = (context: Context, node: NodeObject): void => {
   try {
     build(context, node, undefined)
   } catch {
+    signalHook.f?.() // the fallback may have been applied
     return
   }
   if (node.a) {
@@ -888,6 +938,7 @@ const updateSync = (context: Context, node: NodeObject): void => {
   })
   if (context[0] !== 1 || !context[1]) {
     apply(node, node.c as Container, false)
+    signalHook.f?.()
   }
 }
 
@@ -951,6 +1002,7 @@ export const renderNode = (node: NodeObject, container: Container): void => {
   apply(node, fragment, true)
   replaceContainer(node, fragment, container)
   container.replaceChildren(fragment)
+  signalHook.f?.()
 }
 
 export const render = (jsxNode: Child, container: Container): void => {
