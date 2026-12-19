@@ -451,23 +451,6 @@ const apply = (node: NodeObject, container: Container, isNew: boolean): void => 
   applyNodeObject(node, container, isNew)
 }
 
-const findChildNodeIndex = (
-  childNodes: NodeListOf<ChildNode>,
-  child: ChildNode | undefined
-): number | undefined => {
-  if (!child) {
-    return
-  }
-
-  for (let i = 0, len = childNodes.length; i < len; i++) {
-    if (childNodes[i] === child) {
-      return i
-    }
-  }
-
-  return
-}
-
 const cancelBuild: symbol = Symbol()
 const applyNodeObject = (node: NodeObject, container: Container, isNew: boolean): void => {
   const next: Node[] = []
@@ -476,32 +459,21 @@ const applyNodeObject = (node: NodeObject, container: Container, isNew: boolean)
   getNextChildren(node, container, next, remove, callbacks)
   remove.forEach(removeNode)
 
-  const childNodes = (isNew ? undefined : container.childNodes) as NodeListOf<ChildNode>
-  let offset: number
-  let insertBeforeNode: ChildNode | null = null
-  if (isNew) {
-    offset = -1
-  } else if (!childNodes.length) {
-    offset = 0
-  } else {
-    const offsetByNextNode = findChildNodeIndex(childNodes, findInsertBefore(node.nN))
-    if (offsetByNextNode !== undefined) {
-      insertBeforeNode = childNodes[offsetByNextNode]
-      offset = offsetByNextNode
+  // The node at the position where the next child should be. Start from the first child that is
+  // already in the container, so that the children in the right order are not moved.
+  let cursor: ChildNode | null = null
+  if (!isNew && container.firstChild) {
+    const start =
+      next.find((n) => n.tag !== HONO_PORTAL_ELEMENT && n.e?.parentNode === container)?.e ||
+      findInsertBefore(node.nN)
+    if (start?.parentNode === container) {
+      cursor = start
     } else {
-      offset =
-        findChildNodeIndex(childNodes, next.find((n) => n.tag !== HONO_PORTAL_ELEMENT && n.e)?.e) ??
-        -1
-    }
-
-    if (offset === -1) {
       isNew = true
     }
   }
 
-  for (let i = 0, len = next.length; i < len; i++, offset++) {
-    const child = next[i]
-
+  for (const child of next) {
     let el: SupportedElement | Text
     if (child.s && child.e) {
       el = child.e
@@ -536,18 +508,17 @@ const applyNodeObject = (node: NodeObject, container: Container, isNew: boolean)
       }
     }
     if (child.tag === HONO_PORTAL_ELEMENT) {
-      offset--
-    } else if (isNew) {
+      continue
+    }
+    if (isNew) {
       if (!el.parentNode) {
         container.appendChild(el)
       }
-    } else if (childNodes[offset] !== el && childNodes[offset - 1] !== el) {
-      if (childNodes[offset + 1] === el) {
-        // Move extra elements to the back of the container. This is to be done efficiently when elements are swapped.
-        container.appendChild(childNodes[offset])
-      } else {
-        container.insertBefore(el, insertBeforeNode || childNodes[offset] || null)
-      }
+    } else if (el === cursor || (cursor && el === cursor.nextSibling)) {
+      // It is in place. If `cursor` is skipped here, it is moved when its turn comes.
+      cursor = el.nextSibling
+    } else {
+      container.insertBefore(el, cursor)
     }
   }
   if (node.pP) {
