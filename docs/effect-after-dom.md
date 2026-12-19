@@ -1,6 +1,6 @@
 # Run `effect()` in a component after the DOM is updated: design notes
 
-Notes for the prototype in https://github.com/honojs/hono/issues/5713 (commit c66d02b5). This file is in a separate commit, so it can be left out when the code is taken.
+Notes for the prototype in https://github.com/honojs/hono/issues/5713 (commits c66d02b5 and b91c3f44). This file is in separate commits, so it can be left out when the code is taken.
 
 ## Behavior
 
@@ -19,19 +19,21 @@ Notes for the prototype in https://github.com/honojs/hono/issues/5713 (commit c6
 
 The results of running equivalent code in jsdom.
 
-|                                     | DOM seen after an update | Order              | Error in the first run | Error in a re-run |
-| ----------------------------------- | ------------------------ | ------------------ | ---------------------- | ----------------- |
-| Hono 5.0.3                          | **Before the update**    | Parent, then child | Caught                 | Not caught        |
-| **This prototype**                  | After the update         | Child, then parent | Caught                 | Caught            |
-| Preact `useSignalEffect`            | After the update         | Child, then parent | Caught                 | Not caught        |
-| React `useEffect`                   | After the update         | Child, then parent | Caught                 | Caught            |
-| Vue `watchEffect` (`flush: 'post'`) | After the update         | Parent, then child | Caught                 | Caught            |
-| Solid 2.0 `createEffect`            | After the update         | Parent, then child | Caught                 | Caught            |
+|                                     | DOM seen after an update | Order                  | Error in the first run | Error in a re-run |
+| ----------------------------------- | ------------------------ | ---------------------- | ---------------------- | ----------------- |
+| Hono 5.0.3                          | **Before the update**    | Parent, then child     | Caught                 | Not caught        |
+| **This prototype**                  | After the update         | Child, then parent     | Caught                 | Caught            |
+| Preact `useSignalEffect`            | After the update         | Child, then parent (*) | Caught                 | Not caught        |
+| React `useEffect`                   | After the update         | Child, then parent     | Caught                 | Caught            |
+| Vue `watchEffect` (`flush: 'post'`) | After the update         | Parent, then child     | Caught                 | Caught            |
+| Solid 2.0 `createEffect`            | After the update         | Parent, then child     | Caught                 | Caught            |
 
 "Caught" means that the error reaches the equivalent of `ErrorBoundary`.
 
+(*) In Preact, if a child is added in an update, its effect runs after the effect of the parent that runs again in the same update. In React and this prototype, the child is first also in this case.
+
 - All of them except Hono run the effect after the DOM is updated.
-- The order is not the same everywhere. React and Preact, which run a component again on updates, run the children first. Hono also runs a component again, so the prototype follows them.
+- The order is not the same everywhere. Hono runs a component again on updates like React, so the prototype follows the order of React.
 - Preact does not catch an error in a re-run because its signals are a separate package, and the re-run does not go through the error handling of Preact itself. Hono has its own signals, so there is no reason to follow this.
 
 Versions: Preact 11.3.0 (`@preact/signals` 2.12.0), React 19.3.1, Vue 3.5.48, Solid 2.0.5
@@ -48,6 +50,7 @@ Versions: Preact 11.3.0 (`@preact/signals` 2.12.0), React 19.3.1, Vue 3.5.48, So
 - An effect is queued when the component is applied, not when it is built. A component next to a suspended one may be built and then thrown away. If its effect were queued in the build, it would run and never be disposed.
 - The queue is flushed at the end of `renderNode()` and `updateSync()`. Do not decide it by checking if the container is a `DocumentFragment`. A shadow root has the same `nodeType`, so the effects would not run in it.
 - The effects that update the DOM (re-renders, texts and attributes) are all run before the effects in components.
+- The effects in components are sorted by the depth of the component, deeper first. The order in which they are queued is not enough. A child added in an update is queued after the effect of its parent, and a child may subscribe to a signal after its parent. c66d02b5 had this problem, and b91c3f44 fixed it.
 - Each node keeps its closest error boundary (`b`). `DOM_STASH[3]` is not enough, because it can be lost when a component between them is re-rendered.
 - `Suspense` rethrows anything other than a promise, so the boundaries are followed outward until one handles the error.
 
@@ -60,5 +63,5 @@ Versions: Preact 11.3.0 (`@preact/signals` 2.12.0), React 19.3.1, Vue 3.5.48, So
 
 - The tests for Node.js and Bun pass. The main cases were also checked in Chromium, Firefox and WebKit. Deno was not tested.
 - 1000 components with an effect in jsdom: about 2.3 ms to 2.8 ms to create, and about 0.84 ms to 0.60 ms to update.
-- Size of `render` and signals: 8753 B to 9046 B (gzip).
+- Size of `render` and signals: 8753 B to 9093 B (gzip).
 - The tests are in `src/jsx/signal/effect.test.tsx` and `src/jsx/signal/effect-error.test.tsx`.
