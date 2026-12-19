@@ -1314,3 +1314,53 @@ d.replaceWith(c.content)
     })
   })
 })
+
+describe('Suspense with async content below a component that calls use()', () => {
+  const Title = ({ data, children }: { data: Promise<string>; children?: any }) => (
+    <article>
+      <h1>{use(data)}</h1>
+      {children}
+    </article>
+  )
+  const Comments = async () => <p>comments</p>
+  const expected = '<article><h1>Hello</h1><p>comments</p></article>'
+
+  it('should render an async component', async () => {
+    const node = (
+      <Suspense fallback={<p>Loading...</p>}>
+        <Title data={Promise.resolve('Hello')}>
+          <Comments />
+        </Title>
+      </Suspense>
+    )
+    expect(await stringify(node)).toBe(expected)
+  })
+
+  it('should render a nested Suspense', async () => {
+    const node = (
+      <Suspense fallback={<p>Loading...</p>}>
+        <Title data={Promise.resolve('Hello')}>
+          <Suspense fallback={<p>Loading comments...</p>}>
+            <Comments />
+          </Suspense>
+        </Title>
+      </Suspense>
+    )
+    expect(await stringify(node)).toBe(expected)
+  })
+
+  it('should stream a nested Suspense', async () => {
+    const html = await drainStream(
+      renderToReadableStream(
+        <Suspense fallback={<p>Loading...</p>}>
+          <Title data={Promise.resolve('Hello')}>
+            <Suspense fallback={<p>Loading comments...</p>}>
+              <Comments />
+            </Suspense>
+          </Title>
+        </Suspense>
+      )
+    )
+    expect(replacementResult(`<html><body>${html}</body></html>`)).toBe(expected)
+  })
+})

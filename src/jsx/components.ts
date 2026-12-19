@@ -168,7 +168,7 @@ d.replaceWith(c.content)
             if (error) {
               throw error
             }
-            htmlArray = htmlArray.flat()
+            htmlArray = await Promise.all(htmlArray.flat())
             const content = htmlArray.join('')
             let html = buffer
               ? ''

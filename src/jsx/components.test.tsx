@@ -5,6 +5,7 @@ import { raw } from '../helper/html'
 import type { HtmlEscapedString } from '../utils/html'
 import { HtmlEscapedCallbackPhase, resolveCallback as rawResolveCallback } from '../utils/html'
 import { ErrorBoundary } from './components'
+import { use } from './hooks'
 import { Suspense, renderToReadableStream, StreamingContext } from './streaming'
 
 const unsafeHtml = '<img src=x onerror=alert(1)>'
@@ -974,5 +975,55 @@ d.replaceWith(c.content)
         )
       ).toBe('[object Promise]')
     })
+  })
+})
+
+describe('ErrorBoundary with async content below a component that calls use()', () => {
+  const Title = ({ data, children }: { data: Promise<string>; children?: any }) => (
+    <article>
+      <h1>{use(data)}</h1>
+      {children}
+    </article>
+  )
+  const Comments = async ({ error }: { error?: boolean }) => {
+    if (error) {
+      throw new Error('Error')
+    }
+    return <p>comments</p>
+  }
+
+  it('should render an async component', async () => {
+    const node = (
+      <ErrorBoundary fallback={<Fallback />}>
+        <Title data={Promise.resolve('Hello')}>
+          <Comments />
+        </Title>
+      </ErrorBoundary>
+    )
+    expect(await stringify(node)).toBe('<article><h1>Hello</h1><p>comments</p></article>')
+  })
+
+  it('should catch an error of an async component', async () => {
+    const node = (
+      <ErrorBoundary fallback={<Fallback />}>
+        <Title data={Promise.resolve('Hello')}>
+          <Comments error={true} />
+        </Title>
+      </ErrorBoundary>
+    )
+    expect(await stringify(node)).toBe('<div>Out Of Service</div>')
+  })
+
+  it('should catch an error inside Suspense', async () => {
+    const node = (
+      <ErrorBoundary fallback={<Fallback />}>
+        <Suspense fallback={<p>Loading...</p>}>
+          <Title data={Promise.resolve('Hello')}>
+            <Comments error={true} />
+          </Title>
+        </Suspense>
+      </ErrorBoundary>
+    )
+    expect(await stringify(node)).toBe('<div>Out Of Service</div>')
   })
 })

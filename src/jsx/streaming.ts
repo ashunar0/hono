@@ -105,7 +105,7 @@ export const Suspense: FC<PropsWithChildren<{ fallback: any }>> = async ({
           return
         }
         return Promise.all(resArray).then(async (htmlArray) => {
-          htmlArray = htmlArray.flat()
+          htmlArray = await Promise.all(htmlArray.flat())
           const content = htmlArray.join('')
           if (buffer) {
             buffer[0] = buffer[0].replace(
