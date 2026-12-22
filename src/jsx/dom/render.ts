@@ -478,6 +478,22 @@ const findFirstChildIndex = (
   return findChildNodeIndex(childNodes, (c) => elements.has(c))
 }
 
+// An outside package can give the existing nodes in `parent` with these. They are called in the first
+// render before a node is created. A returned node is kept where it is. Return nothing to create a
+// new one, which is appended to the end of `parent`. To put a new node between the existing nodes,
+// insert it by yourself and return it.
+export type RenderOptions = {
+  adoptText: (parent: Container, text: string) => Text | undefined
+  // `applied` is the props that the element already has. They are not written again.
+  adoptElement: (
+    parent: Container,
+    tag: string,
+    props: Props,
+    namespace?: string
+  ) => { element: SupportedElement; applied?: Props } | undefined
+}
+let adopt: RenderOptions | undefined
+
 const cancelBuild: symbol = Symbol()
 const applyNodeObject = (node: NodeObject, container: Container, isNew: boolean): void => {
   const next: Node[] = []
@@ -529,6 +545,9 @@ const applyNodeObject = (node: NodeObject, container: Container, isNew: boolean)
           child.e.textContent = child.t
         }
         child.d = false
+        if (isNew && !child.e) {
+          child.e = adopt?.adoptText(container, child.t)
+        }
         el = child.e ||= document.createTextNode(child.t)
         if (child.g && !child.u) {
           child.u = child.g.subscribe((v) => {
@@ -539,7 +558,15 @@ const applyNodeObject = (node: NodeObject, container: Container, isNew: boolean)
           })
         }
       } else {
-        const isCreated = !child.e
+        let isCreated = !child.e
+        if (isNew && isCreated) {
+          const adopted = adopt?.adoptElement(container, child.tag as string, child.props, child.n)
+          if (adopted) {
+            child.e = adopted.element
+            child.pP = adopted.applied
+            isCreated = false
+          }
+        }
         el = child.e ||= child.n
           ? (document.createElementNS(child.n, child.tag as string) as SVGElement | MathMLElement)
           : document.createElement(child.tag as string)
@@ -955,22 +982,40 @@ export const update = async (
   return promise
 }
 
-export const renderNode = (node: NodeObject, container: Container): void => {
+export const renderNode = (
+  node: NodeObject,
+  container: Container,
+  options?: RenderOptions
+): void => {
   const context: Context = []
   ;(context as Context)[5] = [] // error handler stack
   ;(context as Context)[4] = true // start top level render
   build(context, node, undefined)
   ;(context as Context)[4] = false // finish top level render
 
-  const fragment = document.createDocumentFragment()
-  apply(node, fragment, true)
-  replaceContainer(node, fragment, container)
-  container.replaceChildren(fragment)
+  const prev = adopt
+  adopt = options
+  try {
+    if (adopt) {
+      apply(node, container, true)
+      return
+    }
+    const fragment = document.createDocumentFragment()
+    apply(node, fragment, true)
+    replaceContainer(node, fragment, container)
+    container.replaceChildren(fragment)
+  } finally {
+    adopt = prev
+  }
 }
 
-export const render = (jsxNode: Child, container: Container): void => {
-  // eslint-disable-next-line @typescript-eslint/no-explicit-any
-  renderNode(buildNode({ tag: '', props: { children: jsxNode } } as any) as NodeObject, container)
+export const render = (jsxNode: Child, container: Container, options?: RenderOptions): void => {
+  renderNode(
+    // eslint-disable-next-line @typescript-eslint/no-explicit-any
+    buildNode({ tag: '', props: { children: jsxNode } } as any) as NodeObject,
+    container,
+    options
+  )
 }
 
 export const flushSync = (callback: () => void): void => {
